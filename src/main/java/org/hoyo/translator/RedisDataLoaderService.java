@@ -6,6 +6,8 @@ import jakarta.annotation.PostConstruct;
 import org.hoyo.translator.loading.AssetFetchService;
 import org.hoyo.translator.loading.DataLoadingStatus;
 import org.hoyo.translator.loading.DataPaths;
+import org.hoyo.translator.loading.JsonFlattener;
+import org.hoyo.translator.loading.RedisBatchWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 @Service
@@ -201,57 +204,46 @@ public class RedisDataLoaderService {
     }
 
 
+    // Entries per MSET. One round trip per batch instead of one per entry:
+    // a TextMap has ~400k entries, which took ~16 min one SET at a time.
+    private static final int REDIS_BATCH_SIZE = 5_000;
+
     private void loadUniversalJsonToRedis(FileConfig config) {
         Path filePath = dataPaths.baseDir().resolve(config.filePath());
         try (InputStream inputStream = Files.newInputStream(filePath)) {
             JsonNode rootNode = objectMapper.readTree(inputStream);
-            int[] count = {0};
             Instant start = Instant.now();
-            log.info("  Feeding [{}] into Redis (prefix=\"{}\")...", config.filePath(), config.keyPrefix());
-            // This is if it's a JSON Array
-            if (rootNode.isArray()) {
-                for (JsonNode itemNode : rootNode) {
-                    String basePath = config.keyPrefix();
-                    // If we specified an ID field, append it to the prefix
-                    if (config.arrayIdField() != null && itemNode.has(config.arrayIdField())) {
-                        basePath += ":" + itemNode.get(config.arrayIdField()).asText();
+            String sourceFile = config.filePath();
+            log.info("  Feeding [{}] into Redis (prefix=\"{}\")...", sourceFile, config.keyPrefix());
+            try (RedisBatchWriter writer = new RedisBatchWriter(REDIS_BATCH_SIZE,
+                    batch -> redisTemplate.opsForValue().multiSet(batch))) {
+                BiConsumer<String, String> sink = (key, value) -> {
+                    writer.put(key, value);
+                    if (writer.written() % 10_000 == 0) {
+                        log.info("    ... [{}] {} entries written so far (took {})",
+                                sourceFile, writer.written(), formatDuration(Duration.between(start, Instant.now())));
                     }
-                    flattenAndSaveToRedis(itemNode, basePath, count, config.filePath(), start);
+                };
+                // A JSON array: each item, optionally keyed by its ID field
+                if (rootNode.isArray()) {
+                    for (JsonNode itemNode : rootNode) {
+                        String basePath = config.keyPrefix();
+                        if (config.arrayIdField() != null && itemNode.has(config.arrayIdField())) {
+                            basePath += ":" + itemNode.get(config.arrayIdField()).asText();
+                        }
+                        JsonFlattener.flatten(itemNode, basePath, sink);
+                    }
                 }
+                // A JSON object, like relics or the TextMaps
+                else if (rootNode.isObject()) {
+                    JsonFlattener.flatten(rootNode, config.keyPrefix(), sink);
+                }
+                writer.close();
+                log.info("  Finished feeding [{}]: {} entries written into Redis (took {})",
+                        sourceFile, writer.written(), formatDuration(Duration.between(start, Instant.now())));
             }
-            // If the file starts as a JSON Object like relics or TextMaps frfr
-            else if (rootNode.isObject()) {
-                flattenAndSaveToRedis(rootNode, config.keyPrefix(), count, config.filePath(), start);
-            }
-            Duration elapsed = Duration.between(start, Instant.now());
-            log.info("  Finished feeding [{}]: {} entries written into Redis (took {})",
-                    config.filePath(), count[0], formatDuration(elapsed));
         } catch (Exception e) {
             log.error("  Failed to load data from {}: {}", config.filePath(), e.getMessage());
-        }
-    }
-
-    //This be a recursive function that goes to the end and finds stuff
-    private void flattenAndSaveToRedis(JsonNode node, String currentPath, int[] count, String sourceFile, Instant loadStart) {
-        if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                String newPath = currentPath + ":" + field.getKey();
-                flattenAndSaveToRedis(field.getValue(), newPath, count, sourceFile, loadStart);
-            }
-        } else if (node.isArray()) {
-            for (int i = 0; i < node.size(); i++) {
-                String newPath = currentPath + "[" + i + "]";
-                flattenAndSaveToRedis(node.get(i), newPath, count, sourceFile, loadStart);
-            }
-        } else if (node.isValueNode() && !node.isNull()) {
-            redisTemplate.opsForValue().set(currentPath, node.asText());
-            count[0]++;
-            if (count[0] % 10_000 == 0) {
-                Duration elapsed = Duration.between(loadStart, Instant.now());
-                log.info("    ... [{}] {} entries written so far (took {})", sourceFile, count[0], formatDuration(elapsed));
-            }
         }
     }
 
