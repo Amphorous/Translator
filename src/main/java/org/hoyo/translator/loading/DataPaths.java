@@ -1,9 +1,6 @@
 package org.hoyo.translator.loading;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -14,19 +11,14 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Map;
 
 /**
- * Resolves where the (now runtime-refreshable) asset/TextMap files and their
- * metadata live on disk, and seeds that directory from the bundled classpath
- * resources on first run so the app still works out-of-the-box with whatever
- * was fetched at build time.
+ * Resolves where the runtime-refreshed asset/TextMap files and their
+ * metadata live on disk.
  */
 @Component
 public class DataPaths {
-
-    private static final Logger log = LoggerFactory.getLogger(DataPaths.class);
 
     private final Path baseDir;
     private final ObjectMapper objectMapper;
@@ -78,43 +70,12 @@ public class DataPaths {
     }
 
     /**
-     * If the data directory doesn't exist yet, populate it with the asset/TextMap
-     * files and metadata bundled into the jar at build time (via the Gradle
-     * syncAssets/syncTextMaps tasks), so the runtime refresh has a known-good
-     * starting point.
+     * Makes sure the data folders exist. On a first run they start empty, the
+     * metadata reads as empty, and AssetFetchService downloads every file.
+     * Nothing is bundled in the jar any more (the build-time Python sync was removed).
      */
-    public synchronized void ensureSeeded() throws IOException {
-        if (Files.exists(baseDir)) {
-            return;
-        }
-
-        log.info("Data directory [{}] does not exist - seeding it from bundled resources...", baseDir.toAbsolutePath());
-
+    public void ensureDirectories() throws IOException {
         Files.createDirectories(assetsDir());
         Files.createDirectories(textMapsDir());
-
-        copyClasspathResource("assets/.asset_metadata.json", assetMetadataFile());
-        for (String fileName : readMetadata(assetMetadataFile()).keySet()) {
-            copyClasspathResource("assets/" + fileName, assetsDir().resolve(fileName));
-        }
-
-        copyClasspathResource("textMaps/.sync_metadata.json", textMapMetadataFile());
-        for (String fileName : readMetadata(textMapMetadataFile()).keySet()) {
-            copyClasspathResource("textMaps/" + fileName, textMapsDir().resolve(fileName));
-        }
-
-        log.info("Seeding complete - data directory ready at [{}]", baseDir.toAbsolutePath());
-    }
-
-    private void copyClasspathResource(String classpathLocation, Path target) throws IOException {
-        ClassPathResource resource = new ClassPathResource(classpathLocation);
-        if (!resource.exists()) {
-            log.warn("Bundled resource [{}] not found, skipping seed for it", classpathLocation);
-            return;
-        }
-        try (InputStream in = resource.getInputStream()) {
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-        log.debug("Seeded [{}] -> [{}]", classpathLocation, target);
     }
 }

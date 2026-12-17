@@ -24,7 +24,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Runtime port of {@code scripts/sync_assets.py} and {@code scripts/sync_files.py}.
+ * Replaced the old build-time Python sync (scripts/sync_assets.py, sync_files.py).
  * Downloads the latest HSR asset/TextMap files into {@link DataPaths#baseDir()} and
  * updates the local metadata files so {@link org.hoyo.translator.RedisDataLoaderService}
  * can hash-check and load only what changed.
@@ -64,7 +64,7 @@ public class AssetFetchService {
      * separately by {@link org.hoyo.translator.RedisDataLoaderService#refreshData()}.
      */
     public void fetchLatest() throws IOException {
-        dataPaths.ensureSeeded();
+        dataPaths.ensureDirectories();
         fetchAssets();
         fetchTextMaps();
     }

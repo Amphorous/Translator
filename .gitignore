@@ -38,7 +38,6 @@ out/
 ### VS Code ###
 .vscode/
 
-/scripts/.venv/
 /src/main/resources/textMaps/
 /src/main/resources/assets/
 /data/
