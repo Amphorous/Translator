@@ -48,12 +48,25 @@ dependencyManagement {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // Never let tests reach the real databases named in remuria.env or .env.
+    // System properties win over both files, and .invalid never resolves.
+    systemProperty 'SPRING_DATA_REDIS_HOST', 'db.invalid'
+}
+
+// Reads one value the way the app does: a real environment variable first, then
+// this repo's .env, then the shared ../remuria.env.
+def envSetting = { String name, String fallback ->
+    def values = new Properties()
+    ['../remuria.env', '.env'].each { path ->
+        def envFile = file(path)
+        if (envFile.exists()) envFile.withInputStream { values.load(it) }
+    }
+    System.getenv(name) ?: values.getProperty(name, fallback)
 }
 
 tasks.named('bootRun') {
-    // This machine's outbound IPv6 to raw.githubusercontent.com (dual-stack,
-    // unlike IPv4-only hosts) is blackholed, so Java's HttpClient hangs until
-    // its connect timeout fires in AssetFetchService.download(). Same fix as
-    // Celestia's build.gradle: forcing IPv4 skips the dead route.
-    jvmArgs = ['-Djava.net.preferIPv4Stack=true']
+    // For networks where IPv6 is broken: set FORCE_IPV4=true in an env file.
+    if (envSetting('FORCE_IPV4', 'false').trim() == 'true') {
+        jvmArgs = ['-Djava.net.preferIPv4Stack=true']
+    }
 }
