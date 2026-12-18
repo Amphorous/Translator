@@ -7,16 +7,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -34,8 +29,6 @@ public class AssetFetchService {
 
     private static final Logger log = LoggerFactory.getLogger(AssetFetchService.class);
 
-    private static final String USER_AGENT = "Mozilla/5.0";
-
     private static final Map<String, String> GITHUB_FILES = Map.of(
             "hsr.json", "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/hsr/hsr.json",
             "relics.json", "https://raw.githubusercontent.com/EnkaNetwork/API-docs/master/store/hsr/relics.json",
@@ -48,14 +41,12 @@ public class AssetFetchService {
 
     private final DataPaths dataPaths;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final AssetDownloader assetDownloader;
 
-    public AssetFetchService(DataPaths dataPaths, ObjectMapper objectMapper) {
+    public AssetFetchService(DataPaths dataPaths, ObjectMapper objectMapper, AssetDownloader assetDownloader) {
         this.dataPaths = dataPaths;
         this.objectMapper = objectMapper;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(30))
-                .build();
+        this.assetDownloader = assetDownloader;
     }
 
     /**
@@ -78,7 +69,7 @@ public class AssetFetchService {
 
         for (Map.Entry<String, String> entry : GITHUB_FILES.entrySet()) {
             String fileName = entry.getKey();
-            byte[] content = download(entry.getValue());
+            byte[] content = assetDownloader.download(entry.getValue());
             validateJson(content, fileName);
 
             String remoteHash = sha256(content);
@@ -105,7 +96,7 @@ public class AssetFetchService {
         String url = "https://gitlab.com/api/v4/projects/" + GITLAB_PROJECT
                 + "/repository/files/" + encodedPath + "/raw?ref=" + GITLAB_BRANCH;
 
-        byte[] content = download(url);
+        byte[] content = assetDownloader.download(url);
         validateJson(content, ITEM_CONFIG_RELIC_FILE);
 
         String remoteHash = sha256(content);
@@ -140,7 +131,7 @@ public class AssetFetchService {
         String treeUrl = "https://gitlab.com/api/v4/projects/" + GITLAB_PROJECT
                 + "/repository/tree?path=TextMap&ref=" + GITLAB_BRANCH + "&per_page=100";
 
-        JsonNode tree = objectMapper.readTree(download(treeUrl));
+        JsonNode tree = objectMapper.readTree(assetDownloader.download(treeUrl));
 
         for (JsonNode item : tree) {
             if (!"blob".equals(item.path("type").asText())) {
@@ -163,7 +154,7 @@ public class AssetFetchService {
             }
 
             String rawUrl = "https://gitlab.com/Dimbreath/turnbasedgamedata/-/raw/" + GITLAB_BRANCH + "/TextMap/" + fileName;
-            byte[] content = download(rawUrl);
+            byte[] content = assetDownloader.download(rawUrl);
             validateJson(content, fileName);
 
             Files.write(dataPaths.textMapsDir().resolve(fileName), content);
@@ -197,27 +188,6 @@ public class AssetFetchService {
                 log.info("  removing obsolete TextMap file [{}]", path.getFileName());
                 Files.deleteIfExists(path);
             }
-        }
-    }
-
-    private byte[] download(String url) throws IOException {
-        try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .header("User-Agent", USER_AGENT)
-                    .timeout(Duration.ofSeconds(60))
-                    .GET()
-                    .build();
-
-            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-
-            if (response.statusCode() / 100 != 2) {
-                throw new IOException("Request to " + url + " failed with status " + response.statusCode());
-            }
-
-            return response.body();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while downloading " + url, e);
         }
     }
 

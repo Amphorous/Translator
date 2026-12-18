@@ -101,7 +101,13 @@ public class RedisDataLoaderService {
             log.info("=== Starting Redis data import check ===");
 
             log.info("Checking for fresh asset/TextMap files...");
-            assetFetchService.fetchLatest();
+            try {
+                assetFetchService.fetchLatest();
+            } catch (IOException e) {
+                log.error("Could not download the latest game files. Nothing was written to Redis, so it keeps the data it had.", e);
+                loadingStatus.markFinished(false, "Could not download the latest game files: " + e.getMessage());
+                return;
+            }
 
             // Define all files to load here
             List<FileConfig> filesToLoad = new ArrayList<>(List.of(
